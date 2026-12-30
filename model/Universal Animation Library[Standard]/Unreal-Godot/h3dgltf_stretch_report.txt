@@ -1,0 +1,3 @@
+H3DGlTF v3.3 H2 stretch report —— D:\hsz\C++\vs\Pro\Deom\object\H3D\Universal Animation Library[Standard]\Unreal-Godot\UAL1_Standard.glb
+clip='Idle_Loop' frames=4 gates: postW<=0.000m gain>=2.5 postLen>=0.10m needHit>=2 (kill=report-only)
+hitFaces=0 killed=0

@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>GLB 动画验证</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14161a; overflow: hidden; }
+  #hud {
+    position: fixed; left: 12px; top: 12px; padding: 12px 14px;
+    font: 13px/1.6 "Consolas", "Courier New", monospace; color: #d8e0ea;
+    background: rgba(12, 16, 22, 0.82); border: 1px solid #2c3947; border-radius: 8px;
+    white-space: pre; pointer-events: none; max-width: 46vw;
+  }
+  #hud b { color: #7fd1a0; }
+  #hud .err { color: #ff8a8a; }
+  #hint {
+    position: fixed; right: 12px; bottom: 10px; color: #6b7a8c;
+    font: 12px "Consolas", monospace;
+  }
+  #clips {
+    position: fixed; left: 12px; bottom: 12px; padding: 8px 10px;
+    font: 13px "Consolas", monospace; color: #d8e0ea;
+    background: rgba(12, 16, 22, 0.9); border: 1px solid #2c3947; border-radius: 8px;
+  }
+</style>
+</head>
+<body>
+<div id="hud">加载中…</div>
+<select id="clips"></select>
+<div id="hint">左键旋转 / 滚轮缩放 / 右键平移</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/": "./vendor/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const SkeletonHelper = THREE.SkeletonHelper;
+
+const params = new URLSearchParams(location.search);
+const modelUrl = params.get('model') || '../output/2_UAL1_Standard_RM_all.glb';
+const wantedClip = params.get('clip') || '';
+const showSkeleton = params.get('skeleton') === '1';
+
+const hud = document.getElementById('hud');
+const clipSelect = document.getElementById('clips');
+clipSelect.style.display = 'none';
+const lines = [];
+function log(text) { lines.push(text); hud.textContent = lines.join('\n'); }
+function fail(text) { lines.push('<span class="err">' + text + '</span>'); hud.innerHTML = lines.join('\n'); }
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161a);
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x2a2f38, 1.1));
+
+const key = new THREE.DirectionalLight(0xffffff, 2.2);
+key.position.set(-2.4, 4.2, 3.2);
+key.castShadow = true;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x9fc4ff, 0.8);
+rim.position.set(2.6, 2.0, -3.0);
+scene.add(rim);
+
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(6, 64),
+  new THREE.MeshStandardMaterial({ color: 0x1d2128, roughness: 1.0 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(1.6, 1.25, 2.6);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.6, 0);
+controls.update();
+
+const clock = new THREE.Clock();
+let mixer = null;
+let action = null;
+let helper = null;
+let boneCount = 0;
+let frameCount = 0;
+let animationsList = [];
+
+function playClip(name) {
+  if (!mixer) return false;
+  const clip = animationsList.find((item) => item.name === name);
+  if (!clip) return false;
+  if (action) action.stop();
+  action = mixer.clipAction(clip);
+  action.reset().play();
+  clipSelect.value = name;
+  window.__currentClip = name;
+  return true;
+}
+window.__playClip = playClip;
+
+log('model: ' + modelUrl);
+
+new GLTFLoader().load(
+  modelUrl,
+  (gltf) => {
+    const root = gltf.scene;
+    root.traverse((node) => {
+      if (node.isMesh) { node.castShadow = true; node.receiveShadow = true; }
+      if (node.isBone) boneCount++;
+    });
+    scene.add(root);
+    window.__root = root;
+
+    // 按包围盒把模型放到地面上并框住
+    const box = new THREE.Box3().setFromObject(root);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    root.position.y -= box.min.y;
+    const height = size.y;
+    camera.position.set(height * 1.1, height * 0.85, height * 2.0);
+    controls.target.set(0, height * 0.5, 0);
+    controls.update();
+
+    const animations = gltf.animations || [];
+    animationsList = animations;
+    window.__clips = animations.map((clip) => clip.name);
+    clipSelect.innerHTML = '';
+    animations.forEach((clip) => {
+      const option = document.createElement('option');
+      option.value = clip.name;
+      option.textContent = clip.name + '  (' + clip.duration.toFixed(2) + 's)';
+      clipSelect.appendChild(option);
+    });
+    if (animations.length) {
+      mixer = new THREE.AnimationMixer(root);
+      const fallback = animations.find((clip) => !/tpose/i.test(clip.name)) || animations[0];
+      const target = animations.some((clip) => clip.name === wantedClip)
+        ? wantedClip
+        : fallback.name;
+      playClip(target);
+      clipSelect.style.display = 'block';
+      clipSelect.onchange = () => playClip(clipSelect.value);
+    }
+
+    if (showSkeleton) {
+      helper = new SkeletonHelper(root);
+      helper.material.linewidth = 2;
+      scene.add(helper);
+    }
+
+    lines.length = 0;
+    log('loaded: <b>' + (gltf.parser.json.asset?.generator || 'glTF') + '</b>');
+    log('bones: <b>' + boneCount + '</b>');
+    log('meshes: <b>' + countMeshes(root) + '</b>');
+    log('animations: <b>' + animations.length + '</b>');
+    animations.forEach((clip, index) => {
+      log('  [' + index + '] ' + clip.name + '  ' + clip.duration.toFixed(2) + 's  tracks=' + clip.tracks.length);
+    });
+    log('三边: ' + size.x.toFixed(2) + ' × ' + size.y.toFixed(2) + ' × ' + size.z.toFixed(2));
+    log('---');
+    window.__ready = true;
+  },
+  (event) => {
+    if (event.total) {
+      const percent = (event.loaded / event.total * 100).toFixed(0);
+      log('下载中 ' + percent + '%  (' + (event.loaded / 1048576).toFixed(1) + ' MB)');
+    }
+  },
+  (error) => {
+    fail('加载失败: ' + (error && error.message ? error.message : error));
+    window.__error = String(error);
+  }
+);
+
+function countMeshes(root) {
+  let count = 0;
+  root.traverse((node) => { if (node.isMesh) count++; });
+  return count;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = clock.getDelta();
+  if (mixer) mixer.update(delta);
+  frameCount++;
+  if (mixer && action) {
+    const time = action.time.toFixed(2);
+    const duration = action.getClip().duration.toFixed(2);
+    const base = lines.slice(0, lines.indexOf('---') + 1).join('\n');
+    hud.innerHTML = base + '\nplaying: <b>' + time + ' / ' + duration + 's</b>'
+      + '\nframes: ' + frameCount + '\nloop: ' + action.loop;
+    window.__actionTime = action.time;
+  }
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
